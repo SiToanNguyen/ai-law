@@ -1,0 +1,35 @@
+# --- Secret Keys & Credentials ---
+.env
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.venv/
+venv/
+ENV/
+
+# --- Django ---
+db.sqlite3
+db.sqlite3-journal
+media/
+static/
+*.log
+
+# --- AI & Large Files ---
+# If you ever download local models or huge datasets
+models/
+data/*.json
+data/*.csv
+!data/.gitkeep
+
+# --- Docker ---
+# If Docker creates any local data volumes (common if not using named volumes)
+postgres_data/
+
+# --- IDEs & System ---
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

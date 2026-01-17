@@ -1,0 +1,28 @@
+# --- 1. Environment Setup ---
+# Create a virtual environment (Recommended)
+python -m venv venv
+# Activate on Windows:
+.\venv\Scripts\activate
+# Activate on Mac/Linux:
+source venv/bin/activate
+
+# Install dependencies
+pip install -r requirements.txt
+
+# --- 2. Database & Docker ---
+# Start the PostgreSQL + PGVector database
+docker-compose up -d
+
+# Initialize Django database
+python manage.py makemigrations
+python manage.py migrate
+
+# --- 3. AI Data Ingestion ---
+python manage.py refresh_laws
+
+# --- 4. Running the App ---
+python manage.py runserver
+
+# --- 5. Utilities ---
+# Generate a Secret Key for the .env file
+python -c "from django.core.management.utils import get_random_secret_key; print(get_random_secret_key())"

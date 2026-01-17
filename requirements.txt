@@ -1,0 +1,14 @@
+--extra-index-url https://download.pytorch.org/whl/cu121
+django>=5.1.5
+psycopg2-binary
+pgvector
+sentence-transformers
+torch
+torchvision
+torchaudio
+groq
+langdetect
+pycountry
+python-dotenv
+huggingface_hub[hf_xet]
+whitenoise
