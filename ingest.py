@@ -71,6 +71,9 @@ def run_ingestion():
     
     for law in LAW_SOURCES:
         try:
+            # Extract the official slug from the URL provided in the list
+            url_slug = law['url'].split('/')[-2]
+
             paragraphs = get_law_paragraphs(law['url'])
             for p in paragraphs:
                 # 1. CLEAN TITLES & LAW NAMES
@@ -99,17 +102,6 @@ def run_ingestion():
                     embedding_vector = model.encode(text_to_embed).tolist()
                     
                     # 3. Determine the correct URL folder name
-                    # We map the internal name to the official URL slug
-                    law_url_map = {
-                        "GG": "gg",
-                        "StVO": "stvo_2013",
-                        "AufenthG": "aufenthg_2004",
-                        "BDSG": "bdsg_2018"
-                    }
-
-                    # Get the slug from the map or default to lowercase law name
-                    url_slug = law_url_map.get(law['name'], law['name'].lower())
-
                     # Extract the number (e.g., "303" from "§ 303")
                     match = re.search(r'(\d+[a-z]?)', safe_section)
                     section_id = match.group(1) if match else "index"

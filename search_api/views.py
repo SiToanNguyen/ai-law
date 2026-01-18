@@ -24,49 +24,82 @@ client = Groq(api_key=GROQ_API_KEY)
 _bi_encoder = None
 _reranker = None
 _hardware_info = {"device": None, "label": None}
-_latest_llm = "llama-3.3-70b-versatile"  # Default fallback
+_latest_llm = {
+    "versatile": "llama-3.3-70b-versatile", 
+    "instant": "llama-3.1-8b-instant"
+}  # Default fallback
 
 def resolve_latest_model(family="llama"):
     """
-    STRICT MODE: Only selects high-reasoning 'versatile' models.
-    Prioritizes legal accuracy over speed/cost.
+    Get the latest versions of 2 Llama tiers from Groq API.
+    Versatile: more reasoning power, ~100k tokens per day
+    Instant: faster, ~500k tokens per day
     """
+    tiers = {"versatile": None, "instant": None}
     try:
         models = client.models.list()
-        
-        # 1. We ONLY want the 'versatile' tier (usually 70B+ parameters)
-        # This ignores 'instant', 'guard', 'vision', and 'whisper' automatically.
-        target_tier = "versatile"
-        
-        valid_candidates = []
         for m in models.data:
             model_id = m.id.lower()
-            
-            # Must match family (llama) and must be the 'versatile' tier
-            if family in model_id and target_tier in model_id:
-                # Exclude experimental versions
-                if "preview" not in model_id and "specdec" not in model_id:
-                    
-                    # Extract version number for sorting (e.g., 3.3)
-                    version_match = re.search(r'(\d+\.\d+)', model_id)
-                    version = float(version_match.group(1)) if version_match else 0.0
-                    
-                    valid_candidates.append((version, m.id))
+            if family not in model_id or "preview" in model_id:
+                continue
 
-        if not valid_candidates:
-            print(f"[Model Discovery] WARNING: No 'versatile' {family} models found. Using fallback.")
-            return _latest_llm
+            # Identify Tier
+            current_tier = None
+            if "versatile" in model_id: current_tier = "versatile"
+            elif "instant" in model_id: current_tier = "instant"
 
-        # 2. Sort by version descending (highest version first)
-        valid_candidates.sort(key=lambda x: x[0], reverse=True)
+            if current_tier:
+                # Version comparison logic
+                version_match = re.search(r'(\d+\.\d+)', model_id)
+                version = float(version_match.group(1)) if version_match else 0.0
+                
+                # Update if this is a newer version than what we found
+                if not tiers[current_tier] or version > tiers[current_tier][0]:
+                    tiers[current_tier] = (version, m.id)
 
-        selected = valid_candidates[0][1]
-        print(f"--- AI model: {selected} ---")
-        return selected
-
+        # Finalize selected IDs
+        return {
+            "versatile": tiers["versatile"][1] if tiers["versatile"] else "llama-3.3-70b-versatile",
+            "instant": tiers["instant"][1] if tiers["instant"] else "llama-3.1-8b-instant"
+        }
     except Exception as e:
-        print(f"[Model Discovery Error] {e}. Falling back to: {_latest_llm}")
-        return _latest_llm
+        print(f"[Model Discovery Error] {e}")
+        return {
+            "versatile": "llama-3.3-70b-versatile", 
+            "instant": "llama-3.1-8b-instant"
+        }
+
+def call_llm_with_fallback(messages, response_format=None, temperature=0.2):
+    """
+    Executes Groq calls with Tier 1 (Versatile) -> Tier 2 (Instant) -> Fail logic.
+    """
+    _, _, _, model_dict = get_ai_models()
+    
+    # Attempt 1: Versatile (top priority)
+    try:
+        return client.chat.completions.create(
+            model=model_dict["versatile"],
+            messages=messages,
+            temperature=temperature,
+            response_format=response_format
+        )
+    except Exception as e:
+        if "rate_limit_exceeded" in str(e).lower():
+            print(f"⚠️ Versatile Limit Reached. Falling back to Instant...")
+            # Attempt 2: Instant
+            try:
+                return client.chat.completions.create(
+                    model=model_dict["instant"],
+                    messages=messages,
+                    temperature=temperature,
+                    response_format=response_format
+                )
+            except Exception as e2:
+                print(f"🚨 All Groq Tiers exhausted: {e2}")
+                return None
+        else:
+            print(f"❌ Groq Connection Error: {e}")
+            return None
 
 def get_ai_models():
     """
@@ -101,6 +134,7 @@ def get_ai_models():
 
         # Resolve the latest LLM from Groq API
         _latest_llm = resolve_latest_model(family="llama")
+        print(f"--- AI model: {_latest_llm['versatile']} ---")
 
     return _bi_encoder, _reranker, _hardware_info, _latest_llm
 
@@ -109,76 +143,83 @@ def get_german_legal_context(user_query):
     Translates the query AND extracts keywords in one call.
     Uses JSON mode to prevent 'counting' hallucinations.
     """
-    _, _, _, model_name = get_ai_models()
-    try:
-        response = client.chat.completions.create(
-            messages=[
-                {
-                    "role": "system",
-                    "content": (
-                        "You are a German legal expert. "
-                        "Process the user query: 1. Translate it to professional German. "
-                        "2. Identify the 5-8 most relevant German legal keywords/statutes. "
-                        "CRITICAL: Do not list sequential paragraphs (e.g., §1, §2, §3). "
-                        "Output ONLY a JSON object with keys 'translation' and 'keywords'."
-                    )
-                },
-                {"role": "user", "content": user_query}
-            ],
-            model=model_name,
-            temperature=0.2,
-            response_format={"type": "json_object"} # Forces structure
-        )
-        
-        data = json.loads(response.choices[0].message.content)
-        german_text = data.get('translation', user_query)
-        
-        # --- ROBUST KEYWORD HANDLING ---
-        raw_kws = data.get('keywords', '')
-        
-        if isinstance(raw_kws, list):
-            # If AI returned a list: ["A", "B"]
-            kw_list = [str(k).strip() for k in raw_kws]
-        else:
-            # If AI returned a string: "A, B"
-            kw_list = [k.strip() for k in str(raw_kws).split(',')]
-            
-        clean_keywords = ", ".join(list(dict.fromkeys(kw_list))[:8])
-        return german_text, clean_keywords
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "You are a German legal expert. "
+                "Process the user query: 1. Translate it to professional German. "
+                "2. Identify the 5-8 most relevant German legal keywords/statutes. "
+                "CRITICAL: Do not list sequential paragraphs (e.g., §1, §2, §3). "
+                "Output ONLY a JSON object with keys 'translation' and 'keywords'."
+            )
+        },
+        {"role": "user", "content": user_query}
+    ]
 
-    except Exception as e:
-        print(f"[Groq Integrated Error] {e}")
-        return user_query, ""
+    # Use the fallback helper instead of direct client call
+    response = call_llm_with_fallback(messages, response_format={"type": "json_object"})
+    
+    if response:
+        try:
+            data = json.loads(response.choices[0].message.content)
+            german_text = data.get('translation', user_query)
+            
+            # --- ROBUST KEYWORD HANDLING ---
+            raw_kws = data.get('keywords', '')
+            
+            if isinstance(raw_kws, list):
+                # If AI returned a list: ["A", "B"]
+                kw_list = [str(k).strip() for k in raw_kws]
+            else:
+                # If AI returned a string: "A, B"
+                kw_list = [k.strip() for k in str(raw_kws).split(',')]
+                
+            clean_keywords = ", ".join(list(dict.fromkeys(kw_list))[:8])
+            return german_text, clean_keywords
+
+        except Exception as e:
+            print(f"[Groq Integrated Error] {e}")
+            return user_query, ""
+        
+    # FINAL FALLBACK: If Groq is totally offline or JSON failed
+    print("🛠️ System Offline: Using Local Keyword Extraction.")
+    # Extract words longer than 5 chars as basic keywords
+    local_kws = re.findall(r'\b\w{6,}\b', user_query)
+    return user_query, ", ".join(local_kws[:5])
 
 def _run_groq_translation(text, target_lang, section_name):
     """Internal helper to handle the actual Groq API call."""
-    _, _, _, model_name = get_ai_models()
-    try:
-        response = client.chat.completions.create(
-            messages=[
-                {
-                    "role": "system", 
-                    "content": (
-                        f"You are a legal expert translating a provision of the **German Federal Code** into {target_lang}, which is the target language. "
-                        "The following text is from the official statute: {section_name}. Use formal legal terminology appropriate for the target language's judicial context. "
-                        "CRITICAL INSTRUCTION: You must preserve the EXACT structural formatting. "
-                        "If the source text has a list (1., 2., 3.), the translation MUST keep each item on a new line. "
-                        "Include the translated section name. Do not merge sentences. Do not combine paragraphs. "
-                        "Provide the exact translation without any personal advice or notes. Do not summarize nor omit details. "
-                    )
-                },
-                {"role": "user", "content": f"Context: {section_name}\n\nContent to translate:\n{text}"}
-            ],
-            model=model_name,
-            temperature=0.2,
-        )
+    messages = [
+        {
+            "role": "system", 
+            "content": (
+                f"You are a legal expert translating a provision of the **German Federal Code** into {target_lang}, which is the target language. "
+                "The following text is from the official statute: {section_name}. Use formal legal terminology appropriate for the target language's judicial context. "
+                "CRITICAL INSTRUCTION: You must preserve the EXACT structural formatting. "
+                "If the source text has a list (1., 2., 3.), the translation MUST keep each item on a new line. "
+                "Include the translated section name. Do not merge sentences. Do not combine paragraphs. "
+                "Provide the exact translation without any personal advice or notes. Do not summarize nor omit details. "
+            )
+        },
+        {"role": "user", "content": f"Context: {section_name}\n\nContent to translate:\n{text}"}
+    ]
+
+    # Use the fallback helper
+    response = call_llm_with_fallback(messages)
+    
+    if response:
+        try:
+            # Standardize bold tags (Markdown ** to HTML <b>)
+            answer = re.sub(r'\*\*(.*?)\*\*', r'<b>\1</b>', response.choices[0].message.content)
+            return answer.strip()
+        except Exception as e:
+            print(f"[Groq Paragraph Error] {e}")
+            return text # Fallback to original German if API fails
         
-        # Standardize bold tags (Markdown ** to HTML <b>)
-        answer = re.sub(r'\*\*(.*?)\*\*', r'<b>\1</b>', response.choices[0].message.content)
-        return answer.strip()
-    except Exception as e:
-        print(f"[Groq Paragraph Error] {e}")
-        return text # Fallback to original German if API fails
+    # If all AI tiers fail, return the original German text
+    print(f"🚨 Translation failed for {section_name}. Returning original.")
+    return text
 
 def translate_law(law_content, target_lang, section_name):
     """
@@ -262,7 +303,7 @@ def search_view(request):
     # Initialize default values to avoid UnboundLocalError
     results_list = []
     display_lang = "None"
-    bi_encoder, reranker, hardware, model_name = get_ai_models()
+    bi_encoder, reranker, hardware, model_dict = get_ai_models()
     current_device = hardware["label"]
     
     # Generate a unique key for this query
