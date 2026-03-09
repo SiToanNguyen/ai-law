@@ -1,6 +1,6 @@
 # ⚖️ German Federal Law AI Search
 
-A legal search engine that uses **Bi-Encoders** for finding results based on meaning, **Cross-Encoders** for re-sorting the results to ensure the highest accuracy, and **Llama-3.3-70b-versatile (via Groq)** for text translation.
+A legal search engine that uses **Bi-Encoders** for finding results based on meaning, **Cross-Encoders** for re-sorting the results to ensure the highest accuracy, and **Llama-3.3-70b-versatile (via Groq)** for text translation. More details can be read in the document in **docs** above.
 
 ## ⚠️ Disclaimer
 This AI is a search tool, not a lawyer. It is designed to find relevant German statutes. Because legal translation is complex, the English version may contain inaccuracies. Always refer to the official German text (provided via the link on each result) for legal certainty.
